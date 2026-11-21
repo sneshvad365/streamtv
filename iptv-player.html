@@ -1422,9 +1422,11 @@ let _transparentHideTimer = null;
 function resetTransparentTimer() {
   const sidebar = document.querySelector('.sidebar');
   if (!sidebar.classList.contains('transparent-plain') && !sidebar.classList.contains('transparent-overlay')) return;
-  // Slide the sidebar/topbar back into view
-  sidebar.style.transform = '';
-  document.querySelector('.topbar').style.transform = '';
+  // Slide the sidebar/topbar back into view (only touch the DOM if hidden)
+  if (sidebar.style.transform) {
+    sidebar.style.transform = '';
+    document.querySelector('.topbar').style.transform = '';
+  }
   clearTimeout(_transparentHideTimer);
   _transparentHideTimer = setTimeout(() => {
     // Slide out: sidebar off the left, topbar up off the top
@@ -1869,7 +1871,7 @@ document.addEventListener('click', (e) => {
   const menu = document.getElementById('more-menu');
   if (menu.classList.contains('open') && !e.target.closest('.more-wrap')) closeMoreMenu();
 });
-document.addEventListener('mousemove', debounce(resetTransparentTimer, 100), { passive: true });
+document.addEventListener('mousemove', resetTransparentTimer, { passive: true });
 document.getElementById('channel-list').addEventListener('dragover', (e) => e.preventDefault());
 document.getElementById('channel-list').addEventListener('drop', (e) => {
   e.preventDefault();
