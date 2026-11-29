@@ -6,6 +6,7 @@
 <title>Stream — IPTV Player</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'><rect width='180' height='180' rx='38' fill='%23CC0000'/><rect x='18' y='46' width='144' height='88' rx='12' fill='white'/><polygon points='66,64 66,116 124,90' fill='%23CC0000'/></svg>">
 <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'><rect width='180' height='180' rx='38' fill='%23CC0000'/><rect x='18' y='46' width='144' height='88' rx='12' fill='white'/><polygon points='66,64 66,116 124,90' fill='%23CC0000'/></svg>">
+<link rel="manifest" href="/manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Stream">
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
@@ -651,7 +652,19 @@ function renderBufferOptions() {
 let channels = [], filtered = [], favourites = JSON.parse(localStorage.getItem('stream-favs') || '[]');
 let hiddenChannels = JSON.parse(localStorage.getItem('stream-hidden') || '[]');
 let showHidden = false;
-let _mutedByHidden = false;
+
+// Internal volume controller — only governs HIDDEN channels. Normal channels
+// always play at full volume; the keys still move this level + overlay, but
+// it isn't applied to them. Hidden channels start muted (M unmutes at this level).
+let internalVolume = (() => { const v = parseFloat(localStorage.getItem('stream-internal-vol')); return isNaN(v) ? 1 : Math.max(0, Math.min(1, v)); })();
+let internalMuted = false;
+function isCurrentHidden() { return !!(currentChannel && hiddenChannels.includes(currentChannel.name)); }
+function applyInternalAudio() {
+  const video = document.getElementById('player');
+  if (!video) return;
+  if (isCurrentHidden()) { video.muted = internalMuted; video.volume = internalVolume; }
+  else { video.muted = false; video.volume = 1; }
+}
 let vodItems = [];
 let currentTab = 'all', currentCat = 'All', currentChannel = null, previousChannel = null, selectedIndex = -1, dragSrcIdx = -1;
 let searchIsRegex = false, groupIsRegex = false;
@@ -1313,10 +1326,12 @@ function updateStreamInfo() {
 
 let _volTimer = null;
 function showVolumeOverlay() {
-  const video = document.getElementById('player');
-  const pct = video.muted ? 0 : Math.round(video.volume * 100);
+  const pct = internalMuted ? 0 : Math.round(internalVolume * 100);
   document.getElementById('vol-fill').style.width = pct + '%';
-  document.getElementById('vol-label').textContent = video.muted ? 'Muted' : pct + '%';
+  // The level reflects the internal controller; note when it won't affect the current channel.
+  let label = internalMuted ? 'Muted' : pct + '%';
+  if (!isCurrentHidden()) label += ' · hidden only';
+  document.getElementById('vol-label').textContent = label;
   const overlay = document.getElementById('vol-overlay');
   overlay.classList.add('show');
   clearTimeout(_volTimer);
@@ -1324,18 +1339,18 @@ function showVolumeOverlay() {
 }
 
 function adjustVolume(delta) {
-  const video = document.getElementById('player');
-  video.volume = Math.max(0, Math.min(1, video.volume + delta));
-  if (delta > 0 && video.muted) video.muted = false;
+  internalVolume = Math.max(0, Math.min(1, internalVolume + delta));
+  localStorage.setItem('stream-internal-vol', String(internalVolume));
+  if (delta > 0) internalMuted = false;
+  applyInternalAudio();      // only changes audio for hidden channels
   showVolumeOverlay();
 }
 
 function playChannel(ch, startTime = 0) {
   const video = document.getElementById('player');
-  // Leaving a hidden channel — restore mute if we muted it
-  if (_mutedByHidden) { video.muted = false; _mutedByHidden = false; }
-  // Switching to a hidden channel — mute if not already muted
-  if (hiddenChannels.includes(ch.name) && !video.muted) { video.muted = true; _mutedByHidden = true; }
+  // Hidden channels auto-mute on play; the internal volume governs them.
+  // (applyInternalAudio below reads currentChannel, set further down.)
+  if (hiddenChannels.includes(ch.name)) internalMuted = true;
 
   if (currentChannel && currentChannel !== ch) {
     previousChannel = currentChannel;
@@ -1344,6 +1359,7 @@ function playChannel(ch, startTime = 0) {
   document.getElementById('crop-btn').style.display = '';
   applyPersistedCrop();
   currentChannel = ch;
+  applyInternalAudio();   // hidden → muted at internal level; normal → full volume
   document.getElementById('player-overlay').classList.add('hidden');
   hideStreamError();
   showBuffering();
@@ -1719,8 +1735,8 @@ function swapMainPip() {
 
   // Apply roles: new main (elPip) gets controls + audio; new pip (elMain) is muted, chrome-less.
   elPip.setAttribute('controls', '');
-  elPip.muted = hiddenChannels.includes(currentChannel.name);
-  _mutedByHidden = elPip.muted;
+  if (hiddenChannels.includes(currentChannel.name)) internalMuted = true; // promoted hidden channel auto-mutes
+  applyInternalAudio();   // new main: hidden → internal level; normal → full
   elMain.removeAttribute('controls');
   elMain.muted = true;
   elMain.classList.remove('cropped');
@@ -1939,8 +1955,8 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'g' || e.key === 'G') {
     toggleEPG();
   } else if (e.key === 'm' || e.key === 'M') {
-    const video = document.getElementById('player');
-    video.muted = !video.muted;
+    internalMuted = !internalMuted;
+    applyInternalAudio();      // only (un)mutes hidden channels
     showVolumeOverlay();
   } else if (e.key === 'i' || e.key === 'I') {
     if (currentChannel) toggleStreamInfo();
