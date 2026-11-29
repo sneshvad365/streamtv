@@ -170,6 +170,7 @@
   .transparent-topbar #group-search-box,
   .transparent-topbar #live-indicator,
   .transparent-topbar #prev-btn,
+  .transparent-topbar #prev-pause-btn,
   .transparent-topbar #crop-btn,
   .transparent-topbar #epg-toggle-btn,
   .transparent-topbar #pip-btn,
@@ -395,7 +396,8 @@
         <button class="btn" onclick="showSetup()">+ Load playlist</button>
         <button class="btn" id="refresh-btn" onclick="refreshChannels()" style="display:none" title="Re-fetch channels from provider">↻ Refresh</button>
         <button class="btn" onclick="showSettings()" title="Stream settings">⚙ Settings</button>
-        <button class="btn" id="prev-btn" onclick="playPrevious()" style="display:none" title="Previous channel [P]">← Previous channel</button>
+        <button class="btn" id="prev-btn" onclick="playPrevious()" style="display:none" title="Previous channel [p]">← Previous channel</button>
+        <button class="btn" id="prev-pause-btn" onclick="playPreviousPaused()" style="display:none" title="Previous channel, loaded paused [Shift+P]">⏸ Previous (freeze)</button>
         <button class="btn" id="crop-btn" onclick="toggleCrop()" style="display:none" title="Crop to fill">⊡ Crop to fill</button>
         <button class="btn" id="airplay-btn" onclick="startAirplay()" title="AirPlay to TV" style="display:none">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><path d="m12 15 5 6H7l5-6z" fill="currentColor"/></svg>
@@ -1240,6 +1242,17 @@ function playPrevious() {
   if (previousChannel) playChannel(previousChannel);
 }
 
+// Switch to the previous channel but load it paused (freeze-frame).
+function playPreviousPaused() {
+  if (!previousChannel) { showToast('No previous channel'); return; }
+  showHidden = false;                          // also hide hidden channels from the list
+  playChannel(previousChannel, 0, false);      // (re-renders the list with showHidden applied)
+  const v = document.getElementById('player');
+  // In case it was briefly started elsewhere, make sure it's paused.
+  try { v.pause(); } catch {}
+  showToast('Previous channel — paused');
+}
+
 let _infoInterval = null;
 
 function toggleStreamInfo() {
@@ -1308,6 +1321,7 @@ function updateStreamInfo() {
     ['#', 'Focus/unfocus search'],
     ['-', 'Clear & focus search'],
     ['p', 'Previous channel'],
+    ['⇧P', 'Previous channel (paused)'],
     ['v', 'PiP channel'],
     ['n', 'Close PiP'],
     ['b', 'Swap main ↔ PiP'],
@@ -1346,7 +1360,7 @@ function adjustVolume(delta) {
   showVolumeOverlay();
 }
 
-function playChannel(ch, startTime = 0) {
+function playChannel(ch, startTime = 0, autoplay = true) {
   const video = document.getElementById('player');
   // Hidden channels auto-mute on play; the internal volume governs them.
   // (applyInternalAudio below reads currentChannel, set further down.)
@@ -1355,6 +1369,8 @@ function playChannel(ch, startTime = 0) {
   if (currentChannel && currentChannel !== ch) {
     previousChannel = currentChannel;
     document.getElementById('prev-btn').style.display = '';
+    const ppb = document.getElementById('prev-pause-btn');
+    if (ppb) ppb.style.display = '';
   }
   document.getElementById('crop-btn').style.display = '';
   applyPersistedCrop();
@@ -1378,12 +1394,14 @@ function playChannel(ch, startTime = 0) {
   document.getElementById('stream-info').style.display = 'none';
   clearInterval(_infoInterval); _infoInterval = null;
   startStallWatchdog(ch);
+  // When loading paused (freeze-frame), drop the buffering spinner once the first frame is ready.
+  if (!autoplay) video.addEventListener('loadeddata', hideBuffering, { once: true });
 
   if (ch.isVod) {
     // VOD files (mp4/mkv) — stream directly through the proxy, no HLS detection needed
     video.src = useLocalProxy ? `${LOCAL_PROXY}/proxy?url=${encodeURIComponent(ch.url)}` : ch.url;
     if (startTime > 0) video.addEventListener('loadedmetadata', () => { try { video.currentTime = startTime; } catch {} }, { once: true });
-    video.play().catch(() => {});
+    if (autoplay) video.play().catch(() => {});
     return;
   }
 
@@ -1397,7 +1415,7 @@ function playChannel(ch, startTime = 0) {
   // hls.js (Media Source Extensions) cannot be AirPlayed; native HLS can.
   if (IS_AIRPLAY_BROWSER && video.canPlayType('application/vnd.apple.mpegurl')) {
     video.src = streamUrl;
-    video.play().catch(() => {});
+    if (autoplay) video.play().catch(() => {});
   } else if (Hls.isSupported()) {
     _hls = new Hls({
       enableWorker: true,
@@ -1411,6 +1429,7 @@ function playChannel(ch, startTime = 0) {
     _hls.on(Hls.Events.MANIFEST_PARSED, () => {
       console.log('[HLS] audio tracks:', _hls.audioTracks);
       console.log('[HLS] video.audioTracks:', document.getElementById('player').audioTracks);
+      if (!autoplay) return; // freeze-frame: loaded but stay paused
       const thisHls = _hls;
       const target = preset.bufferTarget;
       function waitForBuffer() {
@@ -1428,7 +1447,7 @@ function playChannel(ch, startTime = 0) {
   } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
     // Safari native HLS
     video.src = streamUrl;
-    video.play().catch(() => {});
+    if (autoplay) video.play().catch(() => {});
   } else {
     console.warn('HLS not supported in this browser');
   }
@@ -1983,8 +2002,10 @@ document.addEventListener('keydown', (e) => {
     vsRender();
   } else if (e.key === 'Enter') {
     if (selectedIndex >= 0 && selectedIndex < filtered.length) playChannel(filtered[selectedIndex]);
-  } else if (e.key === 'p' || e.key === 'P') {
+  } else if (e.key === 'p') {
     playPrevious();
+  } else if (e.key === 'P') {
+    playPreviousPaused();
   } else if (e.key === 's' || e.key === 'S') {
     const input = document.getElementById('search-input');
     input.focus();
